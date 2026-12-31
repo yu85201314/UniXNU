@@ -1,0 +1,10 @@
+name: probe-win
+on:
+  workflow_dispatch:
+jobs:
+  w:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          echo "probe win ok"
