@@ -1,0 +1,212 @@
+name: OPD2513 full build
+
+# Full bootable-image chain for the 12 GB / 512 GB OnePlus Pad 3 Pro (OPD2513 / canoe / iceland).
+#
+# Upstream macos.yml only builds kernel / userdata / payload and uploads text logs. This fork variant adds the
+# steps that a flashable boot image needs on top of them: firmware (Mu-Silicium FD) and bootimg (mkbootimg),
+# and it publishes the resulting images as short-lived artifacts.
+#
+# GitHub's hosted macOS arm64 pool has been capacity constrained since 2026-11: a queued job that gets no
+# machine for ~15 minutes is cancelled with zero steps and runner_id 0. The matrix below runs the same build
+# several times in parallel so one of them is likely to be picked up; the losers burn nothing but queue time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_repository:
+        description: Device repository as owner/name
+        required: true
+        default: yu85201314/UniXNU-iceland
+      device_ref:
+        description: Device repository ref
+        required: true
+        default: main
+      defconfig:
+        description: Defconfig name in the device repository
+        required: true
+        default: iceland_macos_defconfig
+      xcode:
+        description: Xcode version of the macos-26 image
+        required: true
+        default: "26.6"
+      os:
+        description: OS profile for every unixnu command
+        required: true
+        default: macos-27
+      data_seed_url:
+        description: Data seed (.dbr) URL
+        required: false
+        default: https://github.com/yu85201314/UniXNU/releases/download/runtime-inputs-1/data.dbr
+      trust_cache_url:
+        description: Owner-signed trust cache bundle URL
+        required: false
+        default: https://github.com/yu85201314/UniXNU/releases/download/runtime-inputs-1/owner-trust.bundle
+      gpu_addon_url:
+        description: NativeMetal GPU addon URL
+        required: false
+        default: https://github.com/yu85201314/UniXNU/releases/download/runtime-inputs-1/gpuaddon.bin
+      retries:
+        description: Parallel identical jobs (one has to win a macOS runner)
+        required: true
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_CI_OS: macos-27
+      DEFCONFIG: iceland_macos_defconfig
+    steps:
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.device_repository }}
+          ref: ${{ inputs.device_ref }}
+          path: device
+          submodules: recursive
+          token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="/Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          [ -d "$DEVELOPER_DIR" ] || { echo "::error::Xcode not found: $DEVELOPER_DIR"; ls -d /Applications/Xcode_*.app; exit 1; }
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison rustup zstd openssl@3 blacktop/tap/ipsw
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$(brew --prefix rustup)/bin" ]; then
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Prepare the build tree
+        id: configure
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ -f device/board.toml ] || { echo "::error::device/board.toml missing"; exit 1; }
+          [ -f "device/configs/$DEFCONFIG" ] || { echo "::error::$DEFCONFIG missing"; exit 1; }
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from unixnu.cli import parser, cmd_defconfig, prepare
+          from unixnu.config import Context
+          args = parser().parse_args(['defconfig', os.environ['DEFCONFIG'], '--os', os.environ['UNIXNU_CI_OS']])
+          ctx = Context(args)
+          cmd_defconfig(ctx)
+          prepare(ctx, ('payload',))
+          tree = Path(ctx.work) / 'tree'
+          for name, src in (
+              ('drivers/Adreno740', Path(os.environ['GITHUB_WORKSPACE']) / 'drivers/Adreno740'),
+              ('drivers/AdrenoMetal', Path(os.environ['GITHUB_WORKSPACE']) / 'drivers/AdrenoMetal'),
+              ('profiles', Path(os.environ['GITHUB_WORKSPACE']) / 'profiles'),
+          ):
+              link = tree / name
+              if src.exists() and not link.exists() and not link.is_symlink():
+                  link.symlink_to(src)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'work={ctx.work}\n')
+          print('work:', ctx.work)
+          PY
+
+      - name: Download runtime inputs
+        env:
+          DATA_SEED_URL: ${{ inputs.data_seed_url }}
+          TRUST_URL: ${{ inputs.trust_cache_url }}
+          GPU_URL: ${{ inputs.gpu_addon_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in"
+          [ -n "$DATA_SEED_URL" ] && curl -fsSL --retry 4 "$DATA_SEED_URL" -o "$RUNNER_TEMP/in/data.dbr"
+          [ -n "$TRUST_URL" ] && curl -fsSL --retry 4 "$TRUST_URL" -o "$RUNNER_TEMP/in/trust.bundle"
+          [ -n "$GPU_URL" ] && curl -fsSL --retry 4 "$GPU_URL" -o "$RUNNER_TEMP/in/gpuaddon.bin"
+          ls -l "$RUNNER_TEMP/in"
+
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          ./unixnu build firmware --os "$UNIXNU_CI_OS"
+
+      - name: Build kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu build kernel --os "$UNIXNU_CI_OS"
+
+      - name: Build payload
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          set -euo pipefail
+          args=(--os "$UNIXNU_CI_OS")
+          [ -f "$RUNNER_TEMP/in/trust.bundle" ] && args+=(--owner-trust-cache "$RUNNER_TEMP/in/trust.bundle")
+          [ -f "$RUNNER_TEMP/in/data.dbr" ] && args+=(--data-ramdisk "$RUNNER_TEMP/in/data.dbr" --skip-setup)
+          ./unixnu build payload "${args[@]}"
+
+      - name: Build boot image
+        run: |
+          set -euo pipefail
+          ./unixnu bootimg --os "$UNIXNU_CI_OS"
+
+      - name: Report the outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          WORK="${{ steps.configure.outputs.work }}"
+          echo "work=$WORK" >> "$GITHUB_STEP_SUMMARY"
+          for d in boot payload kernel; do
+            echo "== $d ==" >> "$GITHUB_STEP_SUMMARY"
+            find "$WORK/$d" -maxdepth 2 -type f -size +1k 2>/dev/null | head -20 | while read -r f; do
+              printf '%s  %s  %s\n' "$(shasum -a 256 "$f" | cut -d' ' -f1)" "$(stat -f%z "$f")" "$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
+      - name: Upload images
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2513-12gb-images-${{ matrix.attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            ${{ steps.configure.outputs.work }}/boot/*
+            ${{ steps.configure.outputs.work }}/payload/*
+            ${{ steps.configure.outputs.work }}/kernel/kernel.macho*
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2513-12gb-logs-${{ matrix.attempt }}
+          if-no-files-found: ignore
+          retention-days: 3
+          path: ${{ steps.configure.outputs.work }}/logs/*.log
