@@ -25,6 +25,14 @@ on:
         description: Defconfig name in the device repository
         required: true
         default: iceland_macos_defconfig
+      soc_repository:
+        description: SoC feed repository as owner/name (checked out as UniXNU-sm8850-common)
+        required: true
+        default: qqraise/UniXNU-sm8850-common
+      soc_ref:
+        description: SoC feed commit
+        required: true
+        default: 03b88d1157b767e2ed3150a2f5558a3f4439fbc2
       xcode:
         description: Xcode version of the macos-26 image
         required: true
@@ -64,6 +72,8 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_UEFI: ${{ github.workspace }}/uefi-iceland
+      UNIXNU_EDK2: ${{ github.workspace }}/uefi-iceland/Mu_Basecore
       UNIXNU_CI_OS: macos-27
       DEFCONFIG: iceland_macos_defconfig
     steps:
@@ -85,6 +95,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+
+      - name: Check out the UEFI firmware repository
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-iceland
+          ref: 4972f097dbd28a88a7480f5cb3e0f20e0a7c6c4d
+          path: uefi-iceland
+          submodules: recursive
+          persist-credentials: false
 
       - name: Select Xcode
         run: |
