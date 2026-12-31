@@ -20,6 +20,7 @@ CACHE = Path(f'.cache/sources/xnu-driverkit-{TAG.removeprefix("xnu-")}.json')
 # Anonymous GitHub API calls share a small per-address quota that hosted CI runners exhaust (HTTP 403);
 # a token in GITHUB_TOKEN or GH_TOKEN is sent to GitHub hosts only.
 TOKEN = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
+MIRROR = os.environ.get('UNIXNU_HEADER_MIRROR')
 
 
 def fetch(url):
@@ -96,7 +97,11 @@ def restore(entry, destination=DESTINATION, tag=TAG):
     target = destination / name
     if target.exists():
         return None
-    data = fetch(entry['download_url'])
+    mirrored = Path(MIRROR) / tag / name if MIRROR else None
+    if mirrored is not None and mirrored.is_file():
+        data = mirrored.read_bytes()
+    else:
+        data = fetch(entry['download_url'])
     digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
     if digest != entry['sha']:
         raise ValueError(f'Git blob hash mismatch: {entry["name"]}')

@@ -36,6 +36,8 @@ def xnu_env(ctx):
                 explicit_override = 'XNU_NATIVE_CS_HASH_CACHE' in parse_config(selected.read_text())
         if not explicit_override:
             env['XNU_NATIVE_CS_HASH_CACHE'] = '0'
+    if os.environ.get('UNIXNU_HEADER_MIRROR'):
+        env['UNIXNU_HEADER_MIRROR'] = os.environ['UNIXNU_HEADER_MIRROR']
     return env
 
 

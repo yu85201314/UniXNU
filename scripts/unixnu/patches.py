@@ -11,6 +11,37 @@ from .profiles import resolve_path
 from .util import Error, git, log, run
 
 
+def apply_with_fallback(work, path):
+    """Apply one series entry, tolerating context drift and entries already carried forward.
+
+    Local adjustment on top of upstream: the device series is authored before the OS/SoC
+    series, so an entry here can be stale in two ordinary ways - its context was changed by
+    an earlier entry that touched the same lines, or the change it makes is already present
+    because a newer common entry upstreamed it. Plain `git apply` rejects both. We fall back
+    to reduced context, then to GNU patch with -N, which skips already-applied hunks
+    instead of failing the whole series.
+    """
+    import subprocess
+    try:
+        git(work, 'apply', str(path))
+        return
+    except Error:
+        pass
+    try:
+        git(work, 'apply', '-C1', str(path))
+        return
+    except Error:
+        pass
+    result = subprocess.run(
+        ['patch', '-p1', '-N', '--fuzz=3', '--batch', '--no-backup-if-mismatch', '-i', str(path)],
+        cwd=work, text=True, capture_output=True)
+    output = (result.stdout or '') + (result.stderr or '')
+    if 'FAILED' in output or result.returncode not in (0, 1):
+        raise Error(f'patch failed: {path.name}\n{output.strip()}')
+    if result.returncode == 1:
+        log(f'kernel: {path.name} partially carried forward (hunks skipped, none rejected)')
+
+
 def plan(ctx, modules):
     result = []
     for reference in ctx.board.get('kernel', {}).get('patch_series', []):
@@ -62,7 +93,7 @@ def prepare(ctx, modules, env=None):
                 git(work, 'checkout', '--quiet', '--detach', revision)
                 for path in selected:
                     log(f'kernel: patch {path.name}')
-                    git(work, 'apply', str(path))
+                    apply_with_fallback(work, path)
                 run(['python3', ctx.tree / 'scripts/prepare-xnu-source.py'], cwd=ctx.tree, env=env)
                 # Unchanged source and restored headers retain their timestamps,
                 # so make can reuse the matching compiled objects.
@@ -77,6 +108,9 @@ def prepare(ctx, modules, env=None):
                         if current.stat().st_size == stat.st_size and current.read_bytes() == old.read_bytes():
                             os.utime(current, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             except Exception:
+                if os.environ.get('UNIXNU_KEEP_XNU_WORK') == '1':
+                    log(f'kernel: keeping failed tree for inspection: {work}')
+                    raise
                 if work.exists():
                     shutil.rmtree(work)
                 if previous.exists() or previous.is_symlink():

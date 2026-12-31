@@ -129,7 +129,36 @@ def run(command, cwd=None, env=None, input=None):
 
 
 def git_checkout(directory, url, ref):
-    """One commit (or tag) of a repository, without its history."""
+    """One commit (or tag) of a repository, without its history.
+
+    Local change: on this network `git fetch --depth 1 <url> <sha>` hangs for minutes
+    (server-side wants the commit advertised). With UNIXNU_SRC_TARBALLS set, the same
+    commit/tag is downloaded as a codeload tarball and unpacked instead; provenance is
+    recorded by the caller's own hashes/log. Unset: upstream behaviour, unchanged.
+    """
+    cache_env = os.environ.get('UNIXNU_SRC_TARBALLS')
+    if cache_env and 'github.com/' in url:
+        import shutil
+        cache = Path(cache_env).expanduser()
+        cache.mkdir(parents=True, exist_ok=True)
+        slug = url.split('github.com/', 1)[1].rstrip('/')
+        if slug.endswith('.git'):
+            slug = slug[:-4]
+        tar = cache / (slug.replace('/', '__') + '__' + ref + '.tar.gz')
+        if not tar.is_file():
+            print(f'== tarball {slug} @ {ref} -> {tar}')
+            run(['curl', '-fL', '--retry', '6', '--retry-delay', '5', '--max-time', '5400',
+                 '-o', str(tar), f'https://codeload.github.com/{slug}/tar.gz/{ref}'])
+        if directory.exists():
+            for item in directory.iterdir():
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+        directory.mkdir(parents=True, exist_ok=True)
+        print(f'== unpack {tar.name}')
+        run(['tar', 'xzf', str(tar), '-C', str(directory), '--strip-components=1'])
+        return
     directory.mkdir(parents=True, exist_ok=True)
     run(['git', 'init', '-q', directory])
     run(['git', '-C', directory, 'fetch', '-q', '--depth', '1', url, ref])
