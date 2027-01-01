@@ -92,6 +92,21 @@ jobs:
           submodules: recursive
           token: ${{ secrets.UNIXNU_DEVICE_TOKEN || github.token }}
 
+      - name: Stage the sibling checkouts
+        run: |
+          set -euo pipefail
+          root="$(dirname "$GITHUB_WORKSPACE")"
+          mkdir -p "$root/checkouts"
+          # build_touch.py resolves ws_root/checkouts/UniXNU{sheng,,} from the device package dir,
+          # so the workspace repo has to be reachable under checkouts/ as well.
+          if [ ! -e "$root/checkouts/UniXNU" ]; then ln -s "$GITHUB_WORKSPACE" "$root/checkouts/UniXNU"; fi
+          for name in UniXNU-sheng Ath12kWifi; do
+            [ -d "$root/checkouts/$name" ] || git clone --quiet "https://github.com/UniXNU/$name.git" "$root/checkouts/$name"
+          done
+          git -C "$root/checkouts/UniXNU-sheng" checkout --quiet d08f67e108e3a123ad42b42c308fbc417da20951
+          git -C "$root/checkouts/Ath12kWifi" checkout --quiet 247804bdb864f8ac7c7f3f105ed00954ebaae171
+          ls -d "$root/checkouts"/*
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -161,12 +176,21 @@ jobs:
           DATA_SEED_URL: ${{ inputs.data_seed_url }}
           TRUST_URL: ${{ inputs.trust_cache_url }}
           GPU_URL: ${{ inputs.gpu_addon_url }}
+          INPUTS_TOKEN: ${{ secrets.UNIXNU_INPUTS_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in"
           [ -n "$DATA_SEED_URL" ] && curl -fsSL --retry 4 "$DATA_SEED_URL" -o "$RUNNER_TEMP/in/data.dbr"
           [ -n "$TRUST_URL" ] && curl -fsSL --retry 4 "$TRUST_URL" -o "$RUNNER_TEMP/in/trust.bundle"
           [ -n "$GPU_URL" ] && curl -fsSL --retry 4 "$GPU_URL" -o "$RUNNER_TEMP/in/gpuaddon.bin"
+          root="$(dirname "$GITHUB_WORKSPACE")"
+          mkdir -p "$root/inputs"
+          if [ -n "${INPUTS_TOKEN:-}" ]; then
+            curl -fsSL --retry 4 -H "Authorization: Bearer $INPUTS_TOKEN" -H "Accept: application/octet-stream" \
+              "https://api.github.com/repos/yu85201314/unixnu-inputs/releases/assets/981844559" -o "$RUNNER_TEMP/in/inputs.zip"
+            unzip -q -o "$RUNNER_TEMP/in/inputs.zip" -d "$root/inputs"
+          fi
+          find "$root/inputs" -maxdepth 2 -type f
           ls -l "$RUNNER_TEMP/in"
 
       - name: Build firmware
