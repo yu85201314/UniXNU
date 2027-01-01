@@ -100,11 +100,20 @@ jobs:
           # build_touch.py resolves ws_root/checkouts/UniXNU{sheng,,} from the device package dir,
           # so the workspace repo has to be reachable under checkouts/ as well.
           if [ ! -e "$root/checkouts/UniXNU" ]; then ln -s "$GITHUB_WORKSPACE" "$root/checkouts/UniXNU"; fi
+          # both repos carry their payload in submodules (drivers/ShengHidInput, drivers/ShengUfs, ...),
+          # so they must be cloned recursively and re-synced after checking out the pinned commit.
           for name in UniXNU-sheng Ath12kWifi; do
-            [ -d "$root/checkouts/$name" ] || git clone --quiet "https://github.com/UniXNU/$name.git" "$root/checkouts/$name"
+            [ -d "$root/checkouts/$name" ] || git clone --quiet --recurse-submodules "https://github.com/UniXNU/$name.git" "$root/checkouts/$name"
           done
           git -C "$root/checkouts/UniXNU-sheng" checkout --quiet d08f67e108e3a123ad42b42c308fbc417da20951
+          git -C "$root/checkouts/UniXNU-sheng" submodule update --init --recursive --quiet
           git -C "$root/checkouts/Ath12kWifi" checkout --quiet 247804bdb864f8ac7c7f3f105ed00954ebaae171
+          git -C "$root/checkouts/Ath12kWifi" submodule update --init --recursive --quiet
+          for probe in \
+            "checkouts/UniXNU-sheng/drivers/ShengHidInput/NativeHidInput.cpp" \
+            "checkouts/UniXNU/drivers/QcomGeniSpi/GeniSpi.c"; do
+            [ -f "$root/$probe" ] || { echo "::error::missing $root/$probe"; exit 1; }
+          done
           ls -d "$root/checkouts"/*
 
       - uses: actions/setup-python@v5
@@ -191,6 +200,9 @@ jobs:
             unzip -q -o "$RUNNER_TEMP/in/inputs.zip" -d "$root/inputs"
           fi
           find "$root/inputs" -maxdepth 2 -type f
+          for probe in "touch-fw/FW_NT36536_HUAXING.img" "gpu-fw/gen80200_gmu.bin" "gpu-fw/gen80200_sqe.fw" "gpu-fw/gen80200_aqe.fw" "gpu-fw/gen80200_zap.mbn"; do
+            [ -f "$root/inputs/$probe" ] || { echo "::error::missing $root/inputs/$probe"; exit 1; }
+          done
           ls -l "$RUNNER_TEMP/in"
 
       - name: Build firmware
